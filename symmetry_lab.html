@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>對稱軸摺疊實驗室</title>
+    
+    <!-- 引入 React 和 Tailwind -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* 禁止 Canvas 的預設觸控行為，防止畫圖時視窗捲動 */
+        canvas { touch-action: none; }
+        /* 允許 Body 正常捲動 */
+        body { -webkit-user-select: none; user-select: none; overflow-y: auto; }
+        .animate-spin-slow { animation: spin 3s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useRef, useEffect } = React;
+
+        // --- 圖示組件 ---
+        const Icon = ({ path, className }) => (
+            <svg 
+                xmlns="http://www.w3.org/2000/svg" 
+                width="24" height="24" 
+                viewBox="0 0 24 24" 
+                fill="none" 
+                stroke="currentColor" 
+                strokeWidth="2" 
+                strokeLinecap="round" 
+                strokeLinejoin="round" 
+                className={className}
+            >
+                {path}
+            </svg>
+        );
+
+        const Icons = {
+            RefreshCw: (props) => <Icon {...props} path={<><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></>} />,
+            Check: (props) => <Icon {...props} path={<polyline points="20 6 9 17 4 12"/>} />,
+            Eraser: (props) => <Icon {...props} path={<><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></>} />,
+            ChevronLeft: (props) => <Icon {...props} path={<polyline points="15 18 9 12 15 6"/>} />,
+            ChevronRight: (props) => <Icon {...props} path={<polyline points="9 18 15 12 9 6"/>} />,
+            Menu: (props) => <Icon {...props} path={<><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></>} />,
+            Send: (props) => <Icon {...props} path={<><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></>} />,
+            Trophy: (props) => <Icon {...props} path={<><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17"/><path d="M14 14.66V17"/><path d="M17 19v-2a9 9 0 0 0-9-9 9 9 0 0 0-9 9v2"/><path d="M6 5v4a6 6 0 0 0 12 0V5"/></>} />,
+            AlertCircle: (props) => <Icon {...props} path={<><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></>} />,
+            X: (props) => <Icon {...props} path={<><path d="M18 6 6 18"/><path d="m6 6 12 12"/></>} />,
+            Sparkles: (props) => <Icon {...props} path={<><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M9 5h4"/><path d="M3 7h4"/></>} />,
+        };
+
+        const SymmetryLab = () => {
+            const canvasRef = useRef(null);
+            const [currentShapeIndex, setCurrentShapeIndex] = useState(0);
+            const [lineStart, setLineStart] = useState(null);
+            const [lineEnd, setLineEnd] = useState(null);
+            const [isDrawing, setIsDrawing] = useState(false);
+            const [showFold, setShowFold] = useState(false);
+            
+            // 狀態管理
+            const [foundCount, setFoundCount] = useState(0); 
+            const [foundAngles, setFoundAngles] = useState([]); 
+            const [hasSubmitted, setHasSubmitted] = useState(false);
+            const [isCorrect, setIsCorrect] = useState(null);
+            const [isMenuOpen, setIsMenuOpen] = useState(false);
+            const [feedbackMsg, setFeedbackMsg] = useState(null);
+
+            const drawPolygon = (ctx, cx, cy, radius, sides, rotate = 0) => {
+                ctx.beginPath();
+                for (let i = 0; i < sides; i++) {
+                    const angle = (Math.PI * 2 * i) / sides - Math.PI / 2 + rotate;
+                    const x = Math.cos(angle) * radius;
+                    const y = Math.sin(angle) * radius;
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
+            };
+
+            const drawStar = (ctx, cx, cy, outerRadius, innerRadius, points) => {
+                ctx.beginPath();
+                for (let i = 0; i < points * 2; i++) {
+                    const angle = (Math.PI * i) / points - Math.PI / 2;
+                    const radius = i % 2 === 0 ? outerRadius : innerRadius;
+                    const x = Math.cos(angle) * radius;
+                    const y = Math.sin(angle) * radius;
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
+            };
+
+            const drawText = (ctx, text, fontSize = 200, fontFace = 'sans-serif') => {
+                ctx.font = `bold ${fontSize}px ${fontFace}`; 
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = '#1f2937'; 
+                ctx.fillText(text, 0, 0);
+            };
+
+            // 定義每個圖形的對稱軸角度
+            const shapes = [
+                { id: 'railroad', name: "1. 平交道柵欄圖案", ans: 0, checkType: 'none', draw: (ctx) => { const size = 160; ctx.beginPath(); ctx.moveTo(0, -size); ctx.lineTo(size, 0); ctx.lineTo(0, size); ctx.lineTo(-size, 0); ctx.closePath(); ctx.fillStyle = '#fceabb'; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = '#333'; ctx.stroke(); ctx.save(); const rw = 160; const rh = 90; ctx.beginPath(); ctx.rect(-rw/2, -rh/2, rw, rh); ctx.clip(); ctx.fillStyle = '#333'; ctx.fillRect(-rw/2, -rh/2, rw, 15); ctx.fillRect(-rw/2, rh/2 - 15, rw, 15); ctx.fillRect(-rw/2, -rh/2, 20, rh); ctx.fillRect(rw/2 - 20, -rh/2, 20, rh); ctx.strokeStyle = '#333'; ctx.lineWidth = 15; for(let i = -200; i < 200; i+=30) { ctx.beginPath(); ctx.moveTo(i, -rh/2 + 15); ctx.lineTo(i + 50, rh/2 - 15); ctx.stroke(); } ctx.restore(); } },
+                { id: 'parallelogram', name: "2. 平行四邊形", ans: 0, checkType: 'none', draw: (ctx) => { ctx.fillStyle = '#a5b4fc'; ctx.strokeStyle = '#4338ca'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-100, -60); ctx.lineTo(60, -60); ctx.lineTo(100, 60); ctx.lineTo(-60, 60); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                { id: 'n_shape', name: "3. 閃電/N字形", ans: 0, checkType: 'none', draw: (ctx) => { ctx.fillStyle = '#fca5a5'; ctx.strokeStyle = '#b91c1c'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-80, -80); ctx.lineTo(-40, -80); ctx.lineTo(-40, 20); ctx.lineTo(40, -80); ctx.lineTo(80, -80); ctx.lineTo(80, 80); ctx.lineTo(40, 80); ctx.lineTo(40, -20); ctx.lineTo(-40, 80); ctx.lineTo(-80, 80); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                
+                // 修正：使用字體繪製標準的 S 字型，避免手繪不像
+                { id: 's_shape', name: "4. S字形", ans: 0, checkType: 'none', draw: (ctx) => { 
+                    ctx.font = 'bold 240px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#86efac'; 
+                    ctx.fillText('S', 0, 10);
+                    ctx.lineWidth = 4;
+                    ctx.strokeStyle = '#15803d';
+                    ctx.strokeText('S', 0, 10);
+                }},
+
+                { id: 'pinwheel', name: "5. 風車", ans: 0, checkType: 'none', draw: (ctx) => { ctx.fillStyle = '#fcd34d'; ctx.strokeStyle = '#d97706'; ctx.lineWidth = 3; for(let i=0; i<4; i++) { ctx.save(); ctx.rotate(i * Math.PI / 2); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(80, -30); ctx.lineTo(80, 0); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore(); } ctx.beginPath(); ctx.arc(0,0,10,0,Math.PI*2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke(); } },
+                { id: 'yin_yang', name: "6. 太極圖", ans: 0, checkType: 'none', draw: (ctx) => { const r = 80; ctx.lineWidth = 3; ctx.strokeStyle = '#333'; ctx.beginPath(); ctx.arc(0, 0, r, -Math.PI/2, Math.PI/2); ctx.arc(0, r/2, r/2, Math.PI/2, -Math.PI/2); ctx.arc(0, -r/2, r/2, Math.PI/2, -Math.PI/2, true); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.arc(0, 0, r, -Math.PI/2, Math.PI/2, true); ctx.arc(0, r/2, r/2, Math.PI/2, -Math.PI/2); ctx.arc(0, -r/2, r/2, Math.PI/2, -Math.PI/2, true); ctx.fillStyle = '#000'; ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.arc(0, -r/2, 10, 0, Math.PI*2); ctx.fillStyle='#fff'; ctx.fill(); ctx.beginPath(); ctx.arc(0, r/2, 10, 0, Math.PI*2); ctx.fillStyle='#000'; ctx.fill(); } },
+                { id: 'spiral', name: "7. 螺旋", ans: 0, checkType: 'none', draw: (ctx) => { ctx.strokeStyle = '#9333ea'; ctx.lineWidth = 8; ctx.beginPath(); for(let i=0; i<100; i++) { const angle = 0.2 * i; const x = (1 + angle) * Math.cos(angle) * 5; const y = (1 + angle) * Math.sin(angle) * 5; if(i===0) ctx.moveTo(x, y); else ctx.lineTo(x, y); } ctx.stroke(); } },
+                { id: 'rectangle', name: "8. 長方形", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => { ctx.fillStyle = '#86efac'; ctx.strokeStyle = '#15803d'; ctx.lineWidth = 4; ctx.beginPath(); ctx.rect(-120, -70, 240, 140); ctx.fill(); ctx.stroke(); } },
+                { id: 'square', name: "9. 正方形", ans: 4, checkType: 'angles', angles: [0, 45, 90, 135], draw: (ctx) => { ctx.fillStyle = '#67e8f9'; ctx.strokeStyle = '#0891b2'; ctx.lineWidth = 4; ctx.beginPath(); ctx.rect(-80, -80, 160, 160); ctx.fill(); ctx.stroke(); } },
+                { id: 'iso_triangle', name: "10. 等腰三角形", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#f9a8d4'; ctx.strokeStyle = '#be185d'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, -100); ctx.lineTo(70, 80); ctx.lineTo(-70, 80); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                { id: 'equi_triangle', name: "11. 正三角形", ans: 3, checkType: 'angles', angles: [30, 90, 150], draw: (ctx) => { ctx.fillStyle = '#fdba74'; ctx.strokeStyle = '#c2410c'; ctx.lineWidth = 4; drawPolygon(ctx, 0, 10, 100, 3); ctx.fill(); ctx.stroke(); } },
+                { id: 'pentagon', name: "12. 正五邊形", ans: 5, checkType: 'angles', angles: [18, 54, 90, 126, 162], draw: (ctx) => { ctx.fillStyle = '#d8b4fe'; ctx.strokeStyle = '#7e22ce'; ctx.lineWidth = 4; drawPolygon(ctx, 0, 0, 90, 5); ctx.fill(); ctx.stroke(); } },
+                { id: 'star', name: "13. 五角星", ans: 5, checkType: 'angles', angles: [18, 54, 90, 126, 162], draw: (ctx) => { ctx.fillStyle = '#fde047'; ctx.strokeStyle = '#a16207'; ctx.lineWidth = 4; drawStar(ctx, 0, 0, 100, 40, 5); ctx.fill(); ctx.stroke(); } },
+                { id: 'hexagon', name: "14. 正六邊形", ans: 6, checkType: 'angles', angles: [0, 30, 60, 90, 120, 150], draw: (ctx) => { ctx.fillStyle = '#a7f3d0'; ctx.strokeStyle = '#059669'; ctx.lineWidth = 4; drawPolygon(ctx, 0, 0, 90, 6); ctx.fill(); ctx.stroke(); } },
+                { id: 'heart', name: "15. 愛心", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#ef4444'; ctx.strokeStyle = '#991b1b'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, 60); ctx.bezierCurveTo(70, 10, 100, -60, 50, -80); ctx.bezierCurveTo(0, -90, 0, -30, 0, -30); ctx.bezierCurveTo(0, -30, 0, -90, -50, -80); ctx.bezierCurveTo(-100, -60, -70, 10, 0, 60); ctx.fill(); ctx.stroke(); } },
+                { id: 'arrow_up', name: "16. 向上箭頭", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#3b82f6'; ctx.strokeStyle = '#1e3a8a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, -90); ctx.lineTo(60, -20); ctx.lineTo(30, -20); ctx.lineTo(30, 90); ctx.lineTo(-30, 90); ctx.lineTo(-30, -20); ctx.lineTo(-60, -20); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                { id: 'double_arrow', name: "17. 雙向箭頭", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => { ctx.fillStyle = '#6366f1'; ctx.strokeStyle = '#312e81'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-90, 0); ctx.lineTo(-40, -40); ctx.lineTo(-40, -20); ctx.lineTo(40, -20); ctx.lineTo(40, -40); ctx.lineTo(90, 0); ctx.lineTo(40, 40); ctx.lineTo(40, 20); ctx.lineTo(-40, 20); ctx.lineTo(-40, 40); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                { id: 'cross', name: "18. 紅十字", ans: 4, checkType: 'angles', angles: [0, 45, 90, 135], draw: (ctx) => { ctx.fillStyle = '#ef4444'; ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = 4; const w = 30; const l = 90; ctx.beginPath(); ctx.rect(-w, -l, w*2, l*2); ctx.rect(-l, -w, l*2, w*2); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.rect(-w+2, -w+2, w*2-4, w*2-4); ctx.fill(); } },
+                { id: 'clover', name: "19. 幸運草 (含梗)", ans: 0, checkType: 'none', draw: (ctx) => { ctx.fillStyle = '#4ade80'; ctx.strokeStyle = '#14532d'; ctx.lineWidth = 3; for(let i=0; i<4; i++) { ctx.save(); ctx.rotate(i * Math.PI / 2); ctx.beginPath(); ctx.translate(0, -10); ctx.moveTo(0, 0); ctx.bezierCurveTo(-30, -30, -60, -60, 0, -80); ctx.bezierCurveTo(60, -60, 30, -30, 0, 0); ctx.fill(); ctx.stroke(); ctx.restore(); } ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(10, 50, 20, 100); ctx.lineTo(10, 100); ctx.quadraticCurveTo(0, 50, -5, 10); ctx.fill(); ctx.stroke(); } },
+                { id: 'butterfly', name: "20. 蝴蝶圖案", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#c084fc'; ctx.strokeStyle = '#6b21a8'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(5, -60); ctx.bezierCurveTo(80, -90, 120, -20, 5, 10); ctx.bezierCurveTo(100, 40, 80, 100, 5, 60); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.moveTo(-5, -60); ctx.bezierCurveTo(-80, -90, -120, -20, -5, 10); ctx.bezierCurveTo(-100, 40, -80, 100, -5, 60); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#4b5563'; ctx.beginPath(); ctx.ellipse(0, 0, 8, 70, 0, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.moveTo(3, -65); ctx.quadraticCurveTo(20, -90, 25, -95); ctx.moveTo(-3, -65); ctx.quadraticCurveTo(-20, -90, -25, -95); ctx.stroke(); } },
+                { id: 'smile', name: "21. 笑臉", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#fde047'; ctx.strokeStyle = '#ca8a04'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(0, 0, 90, 0, Math.PI*2); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#333'; ctx.beginPath(); ctx.arc(-30, -20, 10, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(30, -20, 10, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(0, 10, 50, 0.2, Math.PI - 0.2); ctx.lineWidth = 5; ctx.strokeStyle = '#333'; ctx.stroke(); } },
+                { id: 'snowflake', name: "22. 雪花", ans: 6, checkType: 'angles', angles: [0, 30, 60, 90, 120, 150], draw: (ctx) => { ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = 4; ctx.lineCap = 'round'; for(let i=0; i<6; i++) { ctx.save(); ctx.rotate(i * Math.PI / 3); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -90); ctx.moveTo(0, -40); ctx.lineTo(20, -60); ctx.moveTo(0, -40); ctx.lineTo(-20, -60); ctx.moveTo(0, -70); ctx.lineTo(15, -85); ctx.moveTo(0, -70); ctx.lineTo(-15, -85); ctx.stroke(); ctx.restore(); } } },
+                { id: 'maple', name: "23. 楓葉", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => { ctx.fillStyle = '#dc2626'; ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(0, -90); ctx.lineTo(20, -50); ctx.lineTo(40, -60); ctx.lineTo(30, -20); ctx.lineTo(70, -30); ctx.lineTo(50, 10); ctx.lineTo(80, 20); ctx.lineTo(20, 40); ctx.lineTo(5, 90); ctx.lineTo(-5, 90); ctx.lineTo(-20, 40); ctx.lineTo(-80, 20); ctx.lineTo(-50, 10); ctx.lineTo(-70, -30); ctx.lineTo(-30, -20); ctx.lineTo(-40, -60); ctx.lineTo(-20, -50); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+                { id: 'flag_corner', name: "24. 有圖樣的旗幟", ans: 0, checkType: 'none', draw: (ctx) => { ctx.fillStyle = '#ef4444'; ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.fillRect(-120, -80, 240, 160); ctx.strokeRect(-120, -80, 240, 160); ctx.fillStyle = '#1d4ed8'; ctx.fillRect(-120, -80, 80, 60); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-80, -50, 15, 0, Math.PI*2); ctx.fill(); } },
+
+                { id: 'letter_A', name: "25. 字母 A", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => drawText(ctx, 'A') },
+                { id: 'letter_M', name: "26. 字母 M", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => drawText(ctx, 'M') },
+                { id: 'letter_W', name: "27. 字母 W", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => drawText(ctx, 'W') },
+                { id: 'letter_E', name: "28. 字母 E", ans: 1, checkType: 'angles', angles: [0], draw: (ctx) => drawText(ctx, 'E') },
+                { id: 'letter_B', name: "29. 字母 B", ans: 1, checkType: 'angles', angles: [0], draw: (ctx) => drawText(ctx, 'B') },
+                { id: 'letter_H', name: "30. 字母 H", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => drawText(ctx, 'H') },
+                { id: 'letter_X', name: "31. 字母 X", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => drawText(ctx, 'X') },
+                { id: 'letter_O', name: "32. 字母 O", ans: "無限", checkType: 'infinite', draw: (ctx) => drawText(ctx, 'O') },
+                { id: 'letter_S', name: "33. 字母 S", ans: 0, checkType: 'none', draw: (ctx) => drawText(ctx, 'S') },
+                { id: 'letter_R', name: "34. 字母 R", ans: 0, checkType: 'none', draw: (ctx) => drawText(ctx, 'R') },
+
+                { id: 'char_zhong', name: "35. 國字「中」", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => drawText(ctx, '中', 180) },
+                { id: 'char_ri', name: "36. 國字「日」", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => drawText(ctx, '日', 180) },
+                { id: 'char_tian', name: "37. 國字「田」", ans: 4, checkType: 'angles', angles: [0, 45, 90, 135], draw: (ctx) => drawText(ctx, '田', 180) },
+                { id: 'char_hui', name: "38. 國字「回」", ans: 4, checkType: 'angles', angles: [0, 45, 90, 135], draw: (ctx) => drawText(ctx, '回', 180) },
+                { id: 'char_wang', name: "39. 國字「王」", ans: 1, checkType: 'angles', angles: [90], draw: (ctx) => drawText(ctx, '王', 180) },
+                { id: 'char_ya', name: "40. 國字「亞」", ans: 2, checkType: 'angles', angles: [0, 90], draw: (ctx) => drawText(ctx, '亞', 180) },
+                { id: 'char_fei', name: "41. 國字「非」", ans: 0, checkType: 'none', draw: (ctx) => drawText(ctx, '非', 180) },
+            ];
+
+            const render = () => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                const width = canvas.width;
+                const height = canvas.height;
+
+                ctx.clearRect(0, 0, width, height);
+                const currentShape = shapes[currentShapeIndex];
+
+                if (!showFold) {
+                    ctx.save();
+                    ctx.translate(width/2, height/2);
+                    currentShape.draw(ctx);
+                    ctx.restore();
+                } else if (lineStart && lineEnd) {
+                    const dx = lineEnd.x - lineStart.x;
+                    const dy = lineEnd.y - lineStart.y;
+                    const angle = Math.atan2(dy, dx);
+
+                    ctx.save();
+                    ctx.translate(lineStart.x, lineStart.y);
+                    ctx.rotate(angle);
+                    ctx.beginPath();
+                    ctx.rect(-width * 2, -width * 2, width * 4, width * 2);
+                    ctx.clip(); 
+                    ctx.rotate(-angle);
+                    ctx.translate(-lineStart.x, -lineStart.y);
+
+                    ctx.translate(width/2, height/2);
+                    currentShape.draw(ctx);
+                    ctx.restore();
+
+                    ctx.save();
+                    ctx.translate(lineStart.x, lineStart.y);
+                    ctx.rotate(angle);
+                    ctx.beginPath();
+                    ctx.rect(-width * 2, -width * 2, width * 4, width * 2);
+                    ctx.clip();
+                    
+                    ctx.scale(1, -1);
+                    
+                    ctx.rotate(-angle);
+                    ctx.translate(-lineStart.x, -lineStart.y);
+
+                    ctx.translate(width/2, height/2);
+                    ctx.globalAlpha = 0.6;
+                    currentShape.draw(ctx);
+                    ctx.restore();
+                }
+
+                if (lineStart && lineEnd) {
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.moveTo(lineStart.x, lineStart.y);
+                    ctx.lineTo(lineEnd.x, lineEnd.y);
+                    ctx.strokeStyle = '#ef4444'; 
+                    ctx.lineWidth = 3;
+                    ctx.setLineDash([10, 5]);
+                    ctx.stroke();
+                    
+                    ctx.fillStyle = '#ef4444';
+                    ctx.setLineDash([]);
+                    ctx.beginPath(); ctx.arc(lineStart.x, lineStart.y, 4, 0, Math.PI * 2); ctx.fill();
+                    ctx.beginPath(); ctx.arc(lineEnd.x, lineEnd.y, 4, 0, Math.PI * 2); ctx.fill();
+                    ctx.restore();
+                }
+            };
+
+            useEffect(() => {
+                render();
+            }, [currentShapeIndex, lineStart, lineEnd, showFold]);
+
+            const checkSymmetry = () => {
+                if (!lineStart || !lineEnd) return;
+                
+                const canvas = canvasRef.current;
+                const cx = canvas.width / 2;
+                const cy = canvas.height / 2;
+                const shape = shapes[currentShapeIndex];
+
+                const a = lineStart.y - lineEnd.y;
+                const b = lineEnd.x - lineStart.x;
+                const c = -a * lineStart.x - b * lineStart.y;
+                const dist = Math.abs(a * cx + b * cy + c) / Math.sqrt(a * a + b * b);
+                
+                if (dist > 20) {
+                    setFeedbackMsg({ type: 'error', text: '這條線沒有經過圖形中心喔！' });
+                    return;
+                }
+
+                if (shape.checkType === 'none') {
+                    setFeedbackMsg({ type: 'error', text: '這似乎不是對稱軸，觀察看看摺疊後有重合嗎？' });
+                    return;
+                }
+
+                if (shape.checkType === 'infinite') {
+                    handleCorrectFound(null); 
+                    return;
+                }
+
+                if (shape.checkType === 'angles') {
+                    let angle = Math.atan2(lineEnd.y - lineStart.y, lineEnd.x - lineStart.x) * 180 / Math.PI;
+                    if (angle < 0) angle += 180;
+                    if (angle >= 180) angle -= 180;
+
+                    const match = shape.angles.find(a => {
+                        let diff = Math.abs(angle - a);
+                        if (diff > 90) diff = 180 - diff; 
+                        return diff < 8;
+                    });
+
+                    if (match !== undefined) {
+                        const alreadyFound = foundAngles.find(a => {
+                            let diff = Math.abs(angle - a);
+                            if (diff > 90) diff = 180 - diff;
+                            return diff < 8;
+                        });
+
+                        if (alreadyFound !== undefined) {
+                            setFeedbackMsg({ type: 'info', text: '這條對稱軸已經找過了喔！' });
+                        } else {
+                            handleCorrectFound(angle);
+                        }
+                    } else {
+                        setFeedbackMsg({ type: 'error', text: '角度不太對喔，再試試看！' });
+                    }
+                }
+            };
+
+            const handleCorrectFound = (angle) => {
+                setFoundCount(prev => prev + 1);
+                if (angle !== null) {
+                    setFoundAngles(prev => [...prev, angle]);
+                }
+                setFeedbackMsg({ type: 'success', text: '太棒了！找到一條對稱軸！' });
+            };
+
+            const handleFoldCheck = () => {
+                setShowFold(!showFold);
+                if (!showFold) {
+                    checkSymmetry();
+                } else {
+                    setFeedbackMsg(null);
+                }
+            };
+
+            const getPos = (e) => {
+                const canvas = canvasRef.current;
+                if (!canvas) return null;
+                const rect = canvas.getBoundingClientRect();
+                let clientX, clientY;
+                if (e.touches && e.touches.length > 0) {
+                    clientX = e.touches[0].clientX;
+                    clientY = e.touches[0].clientY;
+                } else if (e.clientX !== undefined && e.clientY !== undefined) {
+                    clientX = e.clientX;
+                    clientY = e.clientY;
+                } else {
+                    return null;
+                }
+                const x = clientX - rect.left;
+                const y = clientY - rect.top;
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                return { x: x * scaleX, y: y * scaleY };
+            };
+
+            const handleStart = (e) => {
+                if (showFold) return;
+                if (e.type === 'touchstart') e.preventDefault();
+                const pos = getPos(e);
+                if (!pos) return;
+                setLineStart(pos);
+                setLineEnd(pos);
+                setIsDrawing(true);
+                setFeedbackMsg(null); 
+            };
+
+            const handleMove = (e) => {
+                if (!isDrawing) return;
+                if (e.type === 'touchmove') e.preventDefault();
+                const pos = getPos(e);
+                if (!pos) return;
+                setLineEnd(pos);
+            };
+
+            const handleEnd = (e) => {
+                if (e.type === 'touchend' || e.type === 'touchcancel') e.preventDefault();
+                setIsDrawing(false);
+            };
+
+            const clearLine = () => {
+                setLineStart(null);
+                setLineEnd(null);
+                setShowFold(false);
+                setFeedbackMsg(null);
+            };
+
+            const resetShapeState = () => {
+                clearLine();
+                setFoundCount(0);
+                setFoundAngles([]);
+                setHasSubmitted(false);
+                setIsCorrect(null);
+                setIsMenuOpen(false); 
+            };
+
+            const nextShape = () => {
+                setCurrentShapeIndex((prev) => (prev + 1) % shapes.length);
+                resetShapeState();
+            };
+
+            const prevShape = () => {
+                setCurrentShapeIndex((prev) => (prev - 1 + shapes.length) % shapes.length);
+                resetShapeState();
+            };
+
+            const submitAnswer = () => {
+                const correctAns = shapes[currentShapeIndex].ans;
+                setHasSubmitted(true);
+                if (correctAns === "無限") {
+                    setIsCorrect(foundCount >= 8);
+                } else {
+                    setIsCorrect(foundCount === correctAns);
+                }
+            };
+
+            const currentShape = shapes[currentShapeIndex];
+
+            return (
+                <div className="flex flex-col items-center bg-gray-100 min-h-screen p-4 font-sans select-none">
+                    <div className="max-w-3xl w-full bg-white rounded-xl shadow-xl overflow-hidden pb-4">
+                        
+                        {/* 頂部選單 */}
+                        <div className="bg-gray-800 text-white p-4 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <Icons.RefreshCw size={20} className="text-blue-400"/>
+                                <span className="font-bold text-lg hidden sm:inline">對稱軸實驗室</span>
+                            </div>
+
+                            <div className="flex items-center gap-3">
+                                <button onClick={prevShape} className="p-2 hover:bg-gray-700 rounded-full transition-colors">
+                                    <Icons.ChevronLeft size={24} />
+                                </button>
+                                
+                                <div className="relative z-50">
+                                    <button 
+                                        onClick={() => setIsMenuOpen(!isMenuOpen)}
+                                        className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors min-w-[200px] justify-between ${isMenuOpen ? 'bg-blue-700' : 'bg-gray-700 hover:bg-gray-600'}`}
+                                    >
+                                        <span className="truncate">{currentShape.name}</span>
+                                        {isMenuOpen ? <Icons.X size={16} /> : <Icons.Menu size={16} className="opacity-50"/>}
+                                    </button>
+                                    
+                                    {isMenuOpen && (
+                                        <>
+                                            <div className="fixed inset-0 z-40" onClick={() => setIsMenuOpen(false)}></div>
+                                            <div className="absolute top-full right-0 w-72 max-h-[60vh] overflow-y-auto bg-white text-gray-800 shadow-2xl rounded-lg mt-1 z-50 border border-gray-200">
+                                                {shapes.map((s, idx) => (
+                                                    <div 
+                                                        key={s.id}
+                                                        onClick={() => { setCurrentShapeIndex(idx); resetShapeState(); }}
+                                                        className={`px-4 py-3 cursor-pointer hover:bg-blue-50 border-b border-gray-100 text-sm flex justify-between ${idx === currentShapeIndex ? 'bg-blue-100 font-bold text-blue-700' : ''}`}
+                                                    >
+                                                        <span className="truncate">{s.name}</span>
+                                                        {idx === currentShapeIndex && <Icons.Check size={16}/>}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+
+                                <button onClick={nextShape} className="p-2 hover:bg-gray-700 rounded-full transition-colors">
+                                    <Icons.ChevronRight size={24} />
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* 新增的頂部資訊區 (原本在底部) */}
+                        <div className="bg-blue-50/50 p-4 border-b border-gray-200 min-h-[80px] flex flex-col justify-center">
+                            {!hasSubmitted ? (
+                                <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+                                    {/* 計數器 */}
+                                    <div className="flex items-center gap-3 bg-white px-4 py-2 rounded-lg shadow-sm border border-blue-100">
+                                        <span className="text-gray-600 font-bold whitespace-nowrap">已找到</span>
+                                        <div className="flex items-baseline gap-1">
+                                            <span className="text-3xl font-bold text-blue-600 font-mono">{foundCount}</span>
+                                            <span className="text-gray-400 text-sm">條</span>
+                                        </div>
+                                    </div>
+
+                                    {/* 回饋訊息區 */}
+                                    <div className="flex-1 flex justify-center w-full">
+                                        {feedbackMsg ? (
+                                            <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-bold animate-in fade-in zoom-in ${
+                                                feedbackMsg.type === 'success' ? 'bg-green-100 text-green-700' :
+                                                feedbackMsg.type === 'info' ? 'bg-blue-100 text-blue-700' :
+                                                'bg-red-100 text-red-700'
+                                            }`}>
+                                                {feedbackMsg.type === 'success' && <Icons.Sparkles size={16}/>}
+                                                {feedbackMsg.type === 'error' && <Icons.AlertCircle size={16}/>}
+                                                <span className="truncate">{feedbackMsg.text}</span>
+                                            </div>
+                                        ) : (
+                                            <div className="text-gray-400 text-sm flex items-center gap-2">
+                                                <Icons.RefreshCw size={14} className="animate-spin-slow" />
+                                                畫線後按「摺疊檢查」
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* 送出按鈕 */}
+                                    <button
+                                        onClick={submitAnswer}
+                                        className="flex items-center gap-2 bg-indigo-600 text-white px-6 py-2.5 rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-md active:scale-95 whitespace-nowrap"
+                                    >
+                                        <Icons.Send size={18} />
+                                        送出
+                                    </button>
+                                </div>
+                            ) : (
+                                /* 結果顯示區 */
+                                <div className={`flex flex-col sm:flex-row items-center justify-between gap-4 p-2 rounded-xl border ${isCorrect ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
+                                    <div className="flex items-center gap-4">
+                                        <div className={`p-2 rounded-full ${isCorrect ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                                            {isCorrect ? <Icons.Trophy size={24} /> : <Icons.AlertCircle size={24} />}
+                                        </div>
+                                        <div className="text-left">
+                                            <h3 className={`font-bold text-lg ${isCorrect ? 'text-green-800' : 'text-red-800'}`}>
+                                                {isCorrect ? "太棒了，答對了！" : (currentShape.ans === "無限" || foundCount < currentShape.ans ? "再找找看喔！" : "找太多條囉！")}
+                                            </h3>
+                                            <p className={`${isCorrect ? 'text-green-600' : 'text-red-600'} text-sm`}>
+                                                {isCorrect ? (
+                                                    currentShape.ans === "無限" ? "這個圖形有無限多條對稱軸" : `這個圖形確實有 ${currentShape.ans} 條對稱軸`
+                                                ) : (
+                                                    `你目前找到了 ${foundCount} 條`
+                                                )}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    
+                                    <button
+                                        onClick={() => setHasSubmitted(false)}
+                                        className="px-6 py-2 bg-white border border-gray-300 rounded-lg text-gray-600 font-medium hover:bg-gray-50 shadow-sm whitespace-nowrap"
+                                    >
+                                        修改答案
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 畫布區域 */}
+                        <div className="relative bg-white w-full aspect-square md:aspect-[4/3] border-b border-gray-200 cursor-crosshair touch-none bg-grid-slate-100 pb-20">
+                            <canvas
+                                ref={canvasRef}
+                                width={800}
+                                height={600}
+                                className="w-full h-full block"
+                                onMouseDown={handleStart}
+                                onMouseMove={handleMove}
+                                onMouseUp={handleEnd}
+                                onTouchStart={handleStart}
+                                onTouchMove={handleMove}
+                                onTouchEnd={handleEnd}
+                                onTouchCancel={handleEnd}
+                            />
+                            
+                            <div className="absolute bottom-6 left-0 right-0 flex justify-center gap-4 px-4 pointer-events-none z-10">
+                                <button
+                                    onClick={clearLine}
+                                    className="pointer-events-auto flex items-center gap-2 px-6 py-3 rounded-full bg-white text-gray-700 shadow-lg border border-gray-200 hover:bg-gray-50 hover:scale-105 transition-all font-medium"
+                                >
+                                    <Icons.Eraser size={20} />
+                                    重畫
+                                </button>
+
+                                <button
+                                    onClick={handleFoldCheck}
+                                    disabled={!lineStart}
+                                    className={`pointer-events-auto flex items-center gap-2 px-8 py-3 rounded-full text-white font-bold text-lg shadow-lg transition-all transform hover:scale-105 ${
+                                    !lineStart 
+                                        ? 'bg-gray-400 cursor-not-allowed opacity-50' 
+                                        : showFold 
+                                        ? 'bg-purple-600 hover:bg-purple-700 ring-4 ring-purple-200' 
+                                        : 'bg-green-600 hover:bg-green-700'
+                                    }`}
+                                >
+                                    {showFold ? "還原圖形" : "摺疊檢查"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<SymmetryLab />);
+    </script>
+</body>
+</html>
